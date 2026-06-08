@@ -8,9 +8,9 @@ import string
 from utils import read_json
 
 
-# microservices of TrainTicket
+
 service_dict = {
-    'ts-assurance-service':1, 'ts-auth-service':2, 'ts-basic-service':3, 
+    'ts-assurance-service':1, 'ts-auth-service':2, 'ts-basic-service':3,
     'ts-cancel-service':4, 'ts-config-service':5, 'ts-contacts-service':6,
     'ts-food-map-service':7, 'ts-food-service':8, 'ts-inside-payment-service':9,
     'ts-notification-service':10, 'ts-order-other-service':11, 'ts-order-service':12,
@@ -44,14 +44,14 @@ def get_trace_info_func(filepath, index, trace_info_path):
             if span["references"]:
                 span_data["parentSpanID"] = span["references"][0]["spanID"]
             else:
-                # empty list
+
                 span_data["parentSpanID"] = ""
             span_data["serviceName"] = service_name_dict[span["processID"]]
             span_data["callee"] = service_dict.get(service_name_dict[span["processID"]])
             span_data["caller"] = ""
             span_list.append(span_data)
         trace_dict[trace["traceID"]] = span_list
-    
+
         for key in trace_dict.keys():
             for span in trace_dict[key]:
                 if span["parentSpanID"] == "":
@@ -76,11 +76,11 @@ def get_trace_lat_func(trace_dict, index, trace_lat_path):
                 trace_lat_dic[span["sendingTime"]] = {}
             callee = str(span["callee"])
             if callee not in trace_lat_dic[span["sendingTime"]].keys():
-                trace_lat_dic[span["sendingTime"]][callee] = []           
+                trace_lat_dic[span["sendingTime"]][callee] = []
             trace_lat_dic[span["sendingTime"]][callee].append(span["duration"])
 
     for key in list(trace_lat_dic.keys()):
-        if trace_lat_dic[key] == {}: 
+        if trace_lat_dic[key] == {}:
             del trace_lat_dic[key]
     with open(trace_lat_path, 'w') as json_file:
         json.dump(trace_lat_dic, json_file)
@@ -96,18 +96,18 @@ def get_trace_vector(input_filepath, output_filepath, index):
         var_line = str(timestamp) + ":"
         zeors_array = np.zeros(27)
         A = zeors_array
-        for callee in traces[timestamp].keys():           
+        for callee in traces[timestamp].keys():
             latency = sum(traces[timestamp][callee])/len(traces[timestamp][callee])
             callee = int(callee)
             A[callee-1] = latency
-        #print(A)
+
         for i in range(A.size):
             if A[i] == 0:
                 var_line = var_line + str(int(A[i])) + ','
             else:
                 var_line = var_line + str(float(A[i])) + ','
-        var_line = var_line.strip(',')       
-        #print(var_line)
+        var_line = var_line.strip(',')
+
         fo.writelines(var_line + "\n")
     print("trace_vector_" + index + ".txt write done!")
     fo.close()
@@ -127,7 +127,7 @@ def separate_trace_data_into_normal_and_abnormal_file(index, trace_vector_path):
     with open(trace_vector_path, "r") as f:
         for line in f:
             timestamp = int(line.split(":")[0])
-            #if timestamp >= start and timestamp <= end:
+
             for fault in faults:
                 if fault["start"] <= timestamp <= (fault["start"] + fault["duration"]):
                     abnormal_file.write(line)
@@ -147,11 +147,11 @@ if "__main__" == __name__:
     trace_lat_path = "./" + index + "/trace_lat_" + index +".json"
     trace_vector_path = "./" + index + "/trace_vector_" + index + ".txt"
 
-    #get trace_info.json
+
     trace_info_dict = get_trace_info_func(raw_filepath, index, trace_info_path)
-    #get trace_lat.json
+
     trace_lat_dic = get_trace_lat_func(trace_info_dict, index, trace_lat_path)
-    #get vector for VAE
+
     get_trace_vector(trace_lat_path, trace_vector_path, index)
     separate_trace_data_into_normal_and_abnormal_file(index, trace_vector_path)
 

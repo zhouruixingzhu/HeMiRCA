@@ -1,12 +1,14 @@
-# -*- coding: utf-8 -*-
+
 import functools
 
-import os, time
+import os, sys, time
 import click
+import numpy as np
 import tensorflow as tf
 import pandas as pd
 from tensorflow.contrib.framework import arg_scope, add_arg_scope
 from sklearn.model_selection import train_test_split
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import tfsnippet as spt
 from tfsnippet.examples.utils import (print_with_title,
@@ -17,42 +19,41 @@ from .MLConfig import (MLConfig,
                        config_options)
 
 class ExpConfig(MLConfig):
-    debug_level = -1  
-
-    # model parameters
+    debug_level = -1
     z_dim = 10
     x_dim = 100
-    
-    flow_type = rnvp 
+
+    flow_type = 'rnvp'
     n_planar_nf_layers = 10
     n_rnvp_layers = 10
     n_rnvp_hidden_layers = 1
 
-    # training parameters
     write_summary = False
-    max_epoch = 2000
+    max_epoch = 250
     max_step = None
     batch_size = 256
-    
+
     l2_reg = 0.0001
     initial_lr = 0.001
     lr_anneal_factor = 0.5
     lr_anneal_epoch_freq = 100
     lr_anneal_step_freq = None
 
-    # evaluation parameters
+
     test_n_z = 500
     test_batch_size = 128
 
     norm_clip = 10
 
+    x_std_min = 1e-2
+    score_clip = 1e4
 
 @spt.global_reuse
 @add_arg_scope
 def q_net(x, posterior_flow, observed=None, n_z=None):
     net = spt.BayesianNet(observed=observed)
 
-    # compute the hidden features
+
     with arg_scope([spt.layers.dense],
                    activation_fn=tf.nn.leaky_relu,
                    kernel_regularizer=spt.layers.l2_regularizer(config.l2_reg)):
@@ -60,7 +61,7 @@ def q_net(x, posterior_flow, observed=None, n_z=None):
         h_x = spt.layers.dense(h_x, 500)
         h_x = spt.layers.dense(h_x, 500)
 
-    # sample z ~ q(z|x)
+
     z_mean = spt.layers.dense(h_x, config.z_dim, name='z_mean')
     z_std = 1e-4 + tf.nn.softplus(
         spt.layers.dense(h_x, config.z_dim, name='z_std'))
@@ -74,12 +75,11 @@ def q_net(x, posterior_flow, observed=None, n_z=None):
 def p_net(observed=None, n_z=None):
     net = spt.BayesianNet(observed=observed)
 
-    # sample z ~ p(z)
     z = net.add('z', spt.Normal(mean=tf.zeros([1, config.z_dim]),
                                 logstd=tf.zeros([1, config.z_dim])),
                 group_ndims=1, n_samples=n_z)
 
-    # compute the hidden features
+
     with arg_scope([spt.layers.dense],
                    activation_fn=tf.nn.leaky_relu,
                    kernel_regularizer=spt.layers.l2_regularizer(config.l2_reg)):
@@ -87,9 +87,9 @@ def p_net(observed=None, n_z=None):
         h_z = spt.layers.dense(h_z, 500)
         h_z = spt.layers.dense(h_z, 500)
 
-    # sample x ~ p(x|z)
+
     x_mean = spt.layers.dense(h_z, config.x_dim, name='x_mean')
-    x_std = 1e-4 + tf.nn.softplus(
+    x_std = config.x_std_min + tf.nn.softplus(
         spt.layers.dense(h_z, config.x_dim, name='x_std'))
     x = net.add('x', spt.Normal(mean=x_mean, std=x_std), group_ndims=1)
 
@@ -97,7 +97,7 @@ def p_net(observed=None, n_z=None):
 
 
 def coupling_layer_shift_and_scale(x1, n2):
-    # compute the hidden features
+
     with arg_scope([spt.layers.dense],
                    activation_fn=tf.nn.leaky_relu,
                    kernel_regularizer=spt.layers.l2_regularizer(config.l2_reg)):
@@ -105,7 +105,7 @@ def coupling_layer_shift_and_scale(x1, n2):
         for _ in range(config.n_rnvp_hidden_layers):
             h = spt.layers.dense(h, 500)
 
-    # compute shift and scale
+
     shift = spt.layers.dense(
         h, n2, kernel_initializer=tf.zeros_initializer(),
         bias_initializer=tf.zeros_initializer(), name='shift'
@@ -124,7 +124,7 @@ def coupling_layer_shift_and_scale(x1, n2):
               required=True, type=str)
 @click.option('--abnormalpath', help='The path of normal data', metavar='PATH',
               required=True, type=str)
-@click.option('--outputpath', help='TThe path of output', metavar='PATH',
+@click.option('--outputpath', help='The path of output', metavar='PATH',
               required=True, type=str)
 @config_options(ExpConfig)
 
@@ -133,10 +133,10 @@ def main(trainpath, normalpath, abnormalpath, outputpath):
     if config.debug_level == -1:
         spt.utils.set_assertion_enabled(False)
 
-    # print the config
+
     print_with_title('Configurations', config.format_config(), after='\n')
 
-    # input and output file
+
     train_file = trainpath
     normal_file = normalpath
     abnormal_file = abnormalpath
@@ -146,41 +146,42 @@ def main(trainpath, normalpath, abnormalpath, outputpath):
     valid_file = os.path.join('result',
                               'v{}_{}.csv'.format(config.flow_type or 'vae',
                                                   outputpath))
-    # you can change it by yourself
+    os.makedirs('result', exist_ok=True)
 
-    # read data
-    (x_train, y_train), (x_test, y_test), flows_test = \
+
+
+    (x_train, y_train), (x_test, y_test), flows_test =\
         get_data_vae(train_file, normal_file, abnormal_file)
     config.x_dim = x_train.shape[1]
-    #config.z_dim = get_z_dim(x_train.shape[1])
+
 
     all_len = x_train.shape[0]
     print('origin data: %s' % all_len)
     for i in range(30):
         print(list(x_train[i]))
-    
+
     valid_rate = 0.1
     x_train, x_valid = train_test_split(x_train, test_size=valid_rate)
-    
-    
-    # x_valid = x_train
+
+
+
     print('%s for validation, %s for training v2' % (x_valid.shape[0], x_train.shape[0]))
     print('%s for test' % x_test.shape[0])
 
     print('x_dim: %s z_dim: %s' % (config.x_dim, config.z_dim))
-    # change it by yourself
 
-    # input placeholders
+
+
     input_x = tf.placeholder(
         dtype=tf.float32, shape=(None, config.x_dim), name='input_x')
     learning_rate = spt.AnnealingVariable(
         'learning_rate', config.initial_lr, config.lr_anneal_factor)
 
-    # build the posterior flow
+
     if config.flow_type is None:
         posterior_flow = None
     elif config.flow_type == 'planar_nf':
-        posterior_flow = \
+        posterior_flow =\
             spt.layers.planar_normalizing_flows(config.n_planar_nf_layers)
     else:
         assert(config.flow_type == 'rnvp')
@@ -199,15 +200,15 @@ def main(trainpath, normalpath, abnormalpath, outputpath):
                 flows.append(spt.layers.InvertibleDense(strict_invertible=True))
             posterior_flow = spt.layers.SequentialFlow(flows=flows)
 
-    # derive the initialization op
-    with tf.name_scope('initialization'), \
+
+    with tf.name_scope('initialization'),\
             arg_scope([spt.layers.act_norm], initializing=True):
         init_q_net = q_net(input_x, posterior_flow)
         init_chain = init_q_net.chain(
             p_net, latent_axis=0, observed={'x': input_x})
         init_loss = tf.reduce_mean(init_chain.vi.training.sgvb())
 
-    # derive the loss and lower-bound for training
+
     with tf.name_scope('training'):
         train_q_net = q_net(input_x, posterior_flow)
         train_chain = train_q_net.chain(
@@ -216,7 +217,7 @@ def main(trainpath, normalpath, abnormalpath, outputpath):
         vae_loss = tf.reduce_mean(train_chain.vi.training.sgvb())
         loss = vae_loss + tf.losses.get_regularization_loss()
 
-    # derive the nll and logits output for testing
+
     with tf.name_scope('testing'):
         test_q_net = q_net(input_x, posterior_flow, n_z=config.test_n_z)
         test_chain = test_q_net.chain(
@@ -225,7 +226,7 @@ def main(trainpath, normalpath, abnormalpath, outputpath):
         test_nll = -tf.reduce_mean(test_logp)
         test_lb = tf.reduce_mean(test_chain.vi.lower_bound.elbo())
 
-    # derive the optimizer
+
     with tf.name_scope('optimizing'):
         optimizer = tf.train.AdamOptimizer(learning_rate)
         params = tf.trainable_variables()
@@ -251,8 +252,8 @@ def main(trainpath, normalpath, abnormalpath, outputpath):
     test_flow = spt.DataFlow.arrays([x_test],
                                     config.test_batch_size)
 
-    # model_file
-    #model_name = ''
+
+
     model_name = os.path.join('result','md_{}_{}.model'.format(
             config.flow_type or 'vae',
             outputpath.split('.')[0]
@@ -267,7 +268,7 @@ def main(trainpath, normalpath, abnormalpath, outputpath):
             saver.restore()
         else:
             print('no model here, and start training')
-            # initialize the network
+
             spt.utils.ensure_variables_initialized()
             for [batch_x] in train_flow:
                 print('Network initialization loss: {:.6g}'.
@@ -275,7 +276,7 @@ def main(trainpath, normalpath, abnormalpath, outputpath):
                 print('')
                 break
 
-            # train the network
+
             with spt.TrainLoop(params,
                                var_groups=['p_net', 'q_net', 'posterior_flow'],
                                max_epoch=config.max_epoch,
@@ -305,19 +306,30 @@ def main(trainpath, normalpath, abnormalpath, outputpath):
                 trainer.run()
             saver.save()
 
-        # get the answer
+
         print('start testing')
         start = time.time()
-        test_ans = collect_outputs([test_logp], [input_x], test_flow)[0] \
+        test_ans = collect_outputs([test_logp], [input_x], test_flow)[0]\
             / config.x_dim
         end = time.time()
         print("test time: ", end-start)
-        
+
+        def stabilize(arr):
+            arr = np.nan_to_num(arr, nan=-config.score_clip,
+                                 posinf=config.score_clip, neginf=-config.score_clip)
+            return np.clip(arr, -config.score_clip, config.score_clip)
+
+        n_extreme = int(np.sum(np.abs(test_ans) > config.score_clip))
+        if n_extreme:
+            print('clipped {} extreme test scores to +/-{:g}'.format(
+                n_extreme, config.score_clip))
+        test_ans = stabilize(test_ans)
+
         pd.DataFrame(
-            {'id': flows_test, 'label': y_test, 'score': test_ans}) \
+            {'id': flows_test, 'label': y_test, 'score': test_ans})\
             .to_csv(output_file, index=False)
-        valid_ans = collect_outputs([test_logp], [input_x], valid_flow)[0] \
-            / config.x_dim
+        valid_ans = stabilize(collect_outputs([test_logp], [input_x], valid_flow)[0]
+                              / config.x_dim)
         pd.DataFrame({'score': valid_ans}).to_csv(valid_file, index=False)
 
 if __name__ == '__main__':
